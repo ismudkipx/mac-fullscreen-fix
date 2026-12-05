@@ -22,11 +22,14 @@ public final class CocoaFullscreen extends NSObject implements AutoCloseable {
     private static final String FAILED_EXIT = "NSWindowDidFailToExitFullScreenNotification";
     private static final String SCREEN_CHANGED = "NSWindowDidChangeScreenNotification";
     private static final String SPACE_CHANGED = "NSWorkspaceActiveSpaceDidChangeNotification";
+    private static final String BECAME_KEY = "NSWindowDidBecomeKeyNotification";
+    private static final String RESIGNED_KEY = "NSWindowDidResignKeyNotification";
     private static final long FULLSCREEN_STYLE_MASK = 1L << 14;
     private static final long TRANSITION_TIMEOUT = TimeUnit.SECONDS.toNanos(10);
 
     private final long glfwWindow;
     private final Pointer window;
+    private final Pointer application;
     private final Pointer center;
     private final Pointer workspaceCenter;
     private final Supplier<Optional<VideoMode>> preferredMode;
@@ -35,6 +38,11 @@ public final class CocoaFullscreen extends NSObject implements AutoCloseable {
     private Optional<VideoMode> selectedMode;
     private boolean requested;
     private boolean actual;
+    private GameFullscreenDelegate gameDelegate;
+    private boolean initialShowPending;
+    private float startupOpacity = -1;
+    private long previousPresentation;
+    private boolean presentationApplied;
     private Boolean transitionTarget;
     private long transitionStarted;
     private boolean displayModeDirty = true;
@@ -47,14 +55,17 @@ public final class CocoaFullscreen extends NSObject implements AutoCloseable {
         super("NSObject");
         this.glfwWindow = glfwWindow;
         this.window = new Pointer(GLFWNativeCocoa.glfwGetCocoaWindow(glfwWindow));
+        this.application = RuntimeUtils.msgPointer("NSApplication", "sharedApplication");
         this.preferredMode = preferredMode;
         this.selectedMode = preferredMode.get();
         this.systemChanged = systemChanged;
         this.requested = requested;
+        this.initialShowPending = StartupWindow.wantsFullscreen(requested);
         this.actual = readFullscreen();
         this.center = RuntimeUtils.msgPointer("NSNotificationCenter", "defaultCenter");
         Pointer selector = RuntimeUtils.sel("macFullscreenChanged:");
-        for (String name : new String[] {WILL_ENTER, DID_ENTER, WILL_EXIT, DID_EXIT, FAILED_ENTER, FAILED_EXIT, SCREEN_CHANGED}) {
+        for (String name : new String[] {WILL_ENTER, DID_ENTER, WILL_EXIT, DID_EXIT, FAILED_ENTER, FAILED_EXIT,
+                SCREEN_CHANGED, BECAME_KEY, RESIGNED_KEY}) {
             RuntimeUtils.msg(center, "addObserver:selector:name:object:", getPeer(), selector, RuntimeUtils.str(name), window);
         }
         Pointer workspace = RuntimeUtils.msgPointer("NSWorkspace", "sharedWorkspace");
@@ -81,6 +92,28 @@ public final class CocoaFullscreen extends NSObject implements AutoCloseable {
         applyWindowedSize();
     }
 
+    public void prepareInitialShow() {
+        if (!initialShowPending) {
+            return;
+        }
+        initialShowPending = false;
+        if (GLFW.glfwGetWindowAttrib(glfwWindow, GLFW.GLFW_VISIBLE) == GLFW.GLFW_TRUE) {
+            return;
+        }
+        if (requested && !actual) {
+            // AppKit needs an ordered window for toggleFullScreen:. Keep its title bar
+            // out of the compositor until AppKit has finished entering the Space.
+            startupOpacity = GLFW.glfwGetWindowOpacity(glfwWindow);
+            GLFW.glfwSetWindowOpacity(glfwWindow, 0);
+            prepareGameEntry();
+            updatePresentation(true);
+        }
+        if (!StartupWindow.VANILLA_SHOWS_WINDOW) {
+            GLFW.glfwShowWindow(glfwWindow);
+            update();
+        }
+    }
+
     // Called on the GLFW/AppKit main thread. AppKit owns the restore frame and the animation.
     public void update() {
         if (transitionTarget != null && System.nanoTime() - transitionStarted >= TRANSITION_TIMEOUT) {
@@ -91,9 +124,18 @@ public final class CocoaFullscreen extends NSObject implements AutoCloseable {
             return;
         }
         if (actual == requested) {
+            if (startupOpacity >= 0) {
+                completeInitialShow();
+            }
             applyWindowedSize();
         } else if (GLFW.glfwGetWindowAttrib(glfwWindow, GLFW.GLFW_VISIBLE) == GLFW.GLFW_TRUE) {
+            // Record the origin before AppKit can send WillEnter synchronously. A vanilla
+            // resolution commit can also call request(true) without entering a new Space.
+            if (requested) {
+                prepareGameEntry();
+            }
             begin(requested);
+            updatePresentation(true);
             RuntimeUtils.msg(window, "toggleFullScreen:", Pointer.NULL);
         }
     }
@@ -108,11 +150,21 @@ public final class CocoaFullscreen extends NSObject implements AutoCloseable {
                     acceptSystemRequest(target);
                 }
                 begin(target);
+                updatePresentation(false);
             }
             case DID_ENTER -> finish(true);
             case DID_EXIT -> finish(false);
             case FAILED_ENTER, FAILED_EXIT -> finish(readFullscreen());
-            case SCREEN_CHANGED, SPACE_CHANGED -> refreshDisplayMode();
+            case BECAME_KEY -> updatePresentation(true);
+            case RESIGNED_KEY -> {
+                if (startupOpacity < 0) {
+                    restorePresentation();
+                }
+            }
+            case SCREEN_CHANGED, SPACE_CHANGED -> {
+                refreshDisplayMode();
+                updatePresentation(false);
+            }
         }
     }
 
@@ -132,6 +184,62 @@ public final class CocoaFullscreen extends NSObject implements AutoCloseable {
         }
         transitionTarget = null;
         refreshDisplayMode();
+        if (!fullscreen) {
+            removeGameDelegate();
+        }
+        completeInitialShow();
+    }
+
+    private void completeInitialShow() {
+        float opacity = startupOpacity;
+        startupOpacity = -1;
+        updatePresentation(true);
+        if (opacity >= 0) {
+            GLFW.glfwSetWindowOpacity(glfwWindow, opacity);
+        }
+    }
+
+    private void prepareGameEntry() {
+        if (gameDelegate == null) {
+            previousPresentation = RuntimeUtils.msg(application, "presentationOptions");
+            gameDelegate = new GameFullscreenDelegate(window);
+        }
+    }
+
+    private void removeGameDelegate() {
+        if (gameDelegate != null) {
+            GameFullscreenDelegate delegate = gameDelegate;
+            gameDelegate = null;
+            delegate.close();
+            restorePresentation();
+        }
+    }
+
+    private boolean isActiveFullscreen() {
+        boolean inFullscreen = transitionTarget != null ? transitionTarget : actual;
+        return inFullscreen && (RuntimeUtils.msg(window, "isKeyWindow") & 0xff) != 0
+                && (RuntimeUtils.msg(window, "isOnActiveSpace") & 0xff) != 0;
+    }
+
+    private void updatePresentation(boolean reassert) {
+        if (gameDelegate == null || !requested || (startupOpacity < 0 && !isActiveFullscreen())) {
+            restorePresentation();
+            return;
+        }
+
+        long current = RuntimeUtils.msg(application, "presentationOptions");
+        long hidden = GameFullscreenDelegate.hideSystemBars(current);
+        presentationApplied = true;
+        if (current != hidden || reassert) {
+            RuntimeUtils.msg(application, "setPresentationOptions:", hidden);
+        }
+    }
+
+    private void restorePresentation() {
+        if (presentationApplied) {
+            presentationApplied = false;
+            RuntimeUtils.msg(application, "setPresentationOptions:", previousPresentation);
+        }
     }
 
     private void refreshDisplayMode() {
@@ -180,6 +288,7 @@ public final class CocoaFullscreen extends NSObject implements AutoCloseable {
     public void close() {
         RuntimeUtils.msg(center, "removeObserver:", getPeer());
         RuntimeUtils.msg(workspaceCenter, "removeObserver:", getPeer());
+        removeGameDelegate();
         displayMode.close();
         // NSObject(String) allocates both an Objective-C proxy and its backing NSObject.
         RuntimeUtils.msg(getPeer(), "release");

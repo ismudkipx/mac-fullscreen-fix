@@ -40,6 +40,12 @@ abstract class WindowMixin {
                 this::getPreferredFullscreenVideoMode, this::macfullscreenfix$systemChanged);
     }
 
+    // Vanilla has now chosen fullscreen, windowed recovery or a clean-start fallback.
+    @Inject(method = "setDefaultErrorCallback", at = @At("RETURN"))
+    private void macfullscreenfix$initialShow(CallbackInfo ci) {
+        macfullscreenfix$cocoa.prepareInitialShow();
+    }
+
     @Inject(method = "setMode", at = @At("HEAD"), cancellable = true)
     private void macfullscreenfix$setMode(CallbackInfo ci) {
         if (macfullscreenfix$cocoa != null) {

@@ -3,6 +3,6 @@
   "package": "me.mudkipx.macfullscreenfix.mixin",
   "plugin": "me.mudkipx.macfullscreenfix.MacMixinPlugin",
   "compatibilityLevel": "JAVA_25",
-  "client": ["WindowMixin", "FullscreenOptionMixin", "TextInputManagerMixin"],
+  "client": ["WindowMixin", "WindowCreationMixin", "FullscreenOptionMixin", "TextInputManagerMixin"],
   "injectors": { "defaultRequire": 1 }
 }
