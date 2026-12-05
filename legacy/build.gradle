@@ -1,0 +1,26 @@
+plugins {
+    id 'net.fabricmc.fabric-loom-remap'
+}
+
+base.archivesName = 'mac-fullscreen-fix-mc1.20-1.21.11'
+
+dependencies {
+    minecraft 'com.mojang:minecraft:1.20'
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:${loader_version}"
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 17
+}
+
+processResources {
+    def values = [version: project.version, minecraft: '>=1.20 <=1.21.11', java: 17]
+    inputs.properties(values)
+    filesMatching('fabric.mod.json') { expand(values) }
+}

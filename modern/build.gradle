@@ -1,0 +1,25 @@
+plugins {
+    id 'net.fabricmc.fabric-loom'
+}
+
+base.archivesName = 'mac-fullscreen-fix-mc26.1-26.2'
+
+dependencies {
+    minecraft 'com.mojang:minecraft:26.2'
+    implementation "net.fabricmc:fabric-loader:${loader_version}"
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_25
+    targetCompatibility = JavaVersion.VERSION_25
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 25
+}
+
+processResources {
+    def values = [version: project.version, minecraft: '>=26.1 <=26.2', java: 25]
+    inputs.properties(values)
+    filesMatching('fabric.mod.json') { expand(values) }
+}

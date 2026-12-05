@@ -1,0 +1,26 @@
+plugins {
+    id 'base'
+    id 'net.fabricmc.fabric-loom-remap' version "${loom_version}" apply false
+    id 'net.fabricmc.fabric-loom' version "${loom_version}" apply false
+}
+
+allprojects {
+    group = 'me.mudkipx.macfullscreenfix'
+    version = mod_version
+}
+
+subprojects {
+    pluginManager.withPlugin('java') {
+        sourceSets.main.java.srcDir rootProject.file('src/main/java')
+        sourceSets.main.resources.srcDir rootProject.file('src/main/resources')
+
+        dependencies {
+            // Mojang provides this at runtime on macOS. Include it for compilation on other hosts.
+            compileOnly('ca.weblite:java-objc-bridge:1.1') { transitive = false }
+        }
+    }
+}
+
+tasks.named('assemble') {
+    dependsOn ':legacy:build', ':modern:build'
+}
