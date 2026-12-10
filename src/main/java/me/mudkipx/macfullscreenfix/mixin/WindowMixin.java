@@ -5,6 +5,7 @@ import com.mojang.blaze3d.platform.VideoMode;
 import com.mojang.blaze3d.platform.Window;
 import java.util.Optional;
 import me.mudkipx.macfullscreenfix.CocoaFullscreen;
+import me.mudkipx.macfullscreenfix.ExclusiveWindow;
 import net.minecraft.client.Minecraft;
 import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Final;
@@ -37,7 +38,8 @@ abstract class WindowMixin {
     @Inject(method = "<init>", at = @At("RETURN"), remap = false)
     private void macfullscreenfix$attach(CallbackInfo ci) {
         macfullscreenfix$cocoa = new CocoaFullscreen(window, fullscreen,
-                this::getPreferredFullscreenVideoMode, this::macfullscreenfix$systemChanged);
+                this::getPreferredFullscreenVideoMode, this::macfullscreenfix$systemChanged,
+                (Object) this instanceof ExclusiveWindow exclusive ? exclusive : null);
     }
 
     // Vanilla has now chosen fullscreen, windowed recovery or a clean-start fallback.
